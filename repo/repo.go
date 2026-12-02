@@ -26,6 +26,7 @@ type Repo struct {
 
 	groupsSvs map[string]*RepoSvs
 	mutex     sync.Mutex
+	stopping  bool
 }
 
 // (AI GENERATED DESCRIPTION): Creates a new Repo instance, initializing it with the supplied configuration and an empty map for its groupsSvs.
@@ -89,6 +90,8 @@ func (r *Repo) Start() (err error) {
 		return err
 	}
 
+	r.restoreSubscriptions()
+
 	// Keep certificate Interests outside the management handler.
 	if err := r.client.AttachCommandHandler(r.config.NameN.Append(enc.NewKeywordComponent("cmd")), r.onMgmtCmd); err != nil {
 		return err
@@ -105,10 +108,13 @@ func (r *Repo) Start() (err error) {
 func (r *Repo) Stop() error {
 	log.Info(r, "Stopping NDN Data Repository")
 
+	r.mutex.Lock()
+	r.stopping = true
 	for _, svs := range r.groupsSvs {
 		svs.Stop()
 	}
 	clear(r.groupsSvs)
+	r.mutex.Unlock()
 
 	r.client.WithdrawPrefix(r.config.NameN, nil)
 	if err := r.client.DetachCommandHandler(r.config.NameN.Append(enc.NewKeywordComponent("cmd"))); err != nil {

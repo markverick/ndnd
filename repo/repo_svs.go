@@ -151,7 +151,7 @@ func (r *RepoSvs) Stop() (err error) {
 
 	// Withdraw multicast prefix.
 	if r.cmd.MulticastPrefix != nil {
-		r.client.WithdrawPrefix(r.cmd.MulticastPrefix.Name, nil)
+		r.client.WithdrawPrefix(r.svsalo.SyncPrefix(), nil)
 	}
 
 	// Stop SVS ALO

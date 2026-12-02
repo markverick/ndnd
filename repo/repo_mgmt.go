@@ -86,18 +86,16 @@ func (r *Repo) startSvs(cmd *tlv.SyncJoin) error {
 			return err
 		}
 	} else {
-		// No security config provided; use defaults later.
-	}
-
-	if secCfg == nil {
 		secCfg = &tlv.SecurityConfigObject{}
 	}
-	if len(secCfg.Schema) == 0 && len(secCfg.Anchors) == 0 {
-		// fallback to defaults handled in buildGroupTrust
-	} else if len(secCfg.Schema) == 0 || len(secCfg.Anchors) == 0 {
+
+	if (len(secCfg.Schema) == 0) != (len(secCfg.Anchors) == 0) {
 		return fmt.Errorf("security config must include both schema and anchors")
 	}
+	return r.applySubscription(cmd, secCfg, true)
+}
 
+func (r *Repo) applySubscription(cmd *tlv.SyncJoin, secCfg *tlv.SecurityConfigObject, persist bool) error {
 	var schema ndn.TrustSchema
 	var anchors []ndn.Data
 	var anchorWires []enc.Wire
@@ -114,19 +112,26 @@ func (r *Repo) startSvs(cmd *tlv.SyncJoin) error {
 		schema = trust_schema.NewNullSchema()
 	}
 
-	// Prepare anchros
 	for _, anchorBytes := range secCfg.Anchors {
 		anchorData, _, secErrors := spec.Spec{}.ReadData(enc.NewBufferView(anchorBytes))
-		if secErrors == nil {
-			anchors = append(anchors, anchorData)
-			anchorNames = append(anchorNames, anchorData.Name())
-			anchorWires = append(anchorWires, enc.Wire{anchorBytes})
+		if secErrors != nil {
+			return fmt.Errorf("invalid group trust anchor: %w", secErrors)
 		}
+		anchors = append(anchors, anchorData)
+		anchorNames = append(anchorNames, anchorData.Name())
+		anchorWires = append(anchorWires, enc.Wire{anchorBytes})
 	}
 
-	// Update existing repo svs instance
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	if r.stopping {
+		return fmt.Errorf("repository is stopping")
+	}
 	hash := cmd.Group.Name.TlvStr()
 	if existing, ok := r.groupsSvs[hash]; ok && existing != nil {
+		if err := r.updateSubscription(existing.cmd, secCfg); err != nil {
+			return err
+		}
 		existing.Client().SetTrustSchema(schema)
 		for idx, anchor := range anchors {
 			existing.Client().PromoteTrustAnchor(anchor, anchorWires[idx])
@@ -134,7 +139,9 @@ func (r *Repo) startSvs(cmd *tlv.SyncJoin) error {
 		return nil
 	} else {
 		for _, anchorBytes := range anchorWires {
-			r.keychain.InsertCert(anchorBytes.Join())
+			if err := r.keychain.InsertCert(anchorBytes.Join()); err != nil {
+				return fmt.Errorf("install group trust anchor: %w", err)
+			}
 		}
 
 		// Start group with specific client
@@ -146,6 +153,12 @@ func (r *Repo) startSvs(cmd *tlv.SyncJoin) error {
 		svs := NewRepoSvs(r.config, groupClient, cmd)
 		if err := svs.Start(); err != nil {
 			return err
+		}
+		if persist {
+			if err := r.saveSubscription(cmd, secCfg); err != nil {
+				_ = svs.Stop()
+				return err
+			}
 		}
 		r.groupsSvs[hash] = svs
 		return nil
@@ -161,21 +174,17 @@ func (r *Repo) stopSvs(cmd *tlv.SyncLeave) error {
 	hash := cmd.Group.Name.TlvStr()
 
 	r.mutex.Lock()
+	defer r.mutex.Unlock()
 	svs, ok := r.groupsSvs[hash]
-	r.mutex.Unlock()
 	if !ok {
 		return fmt.Errorf("group not joined")
 	}
 
-	if err := svs.Stop(); err != nil {
+	if err := r.removeSubscription(cmd.Group.Name); err != nil {
 		return err
 	}
-
-	r.mutex.Lock()
 	delete(r.groupsSvs, hash)
-	r.mutex.Unlock()
-
-	return nil
+	return svs.Stop()
 }
 
 // fetchSecurityConfig retrieves and parses the security config object.
