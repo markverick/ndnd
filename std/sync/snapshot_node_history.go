@@ -289,6 +289,9 @@ func (s *SnapshotNodeHistory) handleIndex(node enc.Name, boot uint64, known uint
 		entry := state.Get(hash, boot)
 		entry.SnapBlock = 0
 		state.Set(hash, boot, entry)
+		if s.pss.resyncOnError && entry.Known == known && entry.Pending < entry.Latest {
+			return SvsPub{}, &ErrSync{Publisher: node, BootTime: boot, Err: fmt.Errorf("history index made no progress")}
+		}
 		return SvsPub{}, nil
 	})
 }

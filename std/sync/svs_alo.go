@@ -9,7 +9,7 @@ import (
 	"github.com/named-data/ndnd/std/ndn"
 )
 
-// SvsALO is a Sync Transport with At Least One delivery semantics.
+// SvsALO delivers publications at least once by default.
 type SvsALO struct {
 	// opts is the configuration options.
 	opts SvsAloOpts
@@ -44,6 +44,9 @@ type SvsALO struct {
 }
 
 type SvsAloOpts struct {
+	// ResyncOnError abandons the announced backlog after a failed fetch.
+	// The application must request current state when IsUnavailable is delivered.
+	ResyncOnError bool
 	// Name is the name of this instance producer.
 	Name enc.Name
 	// Svs is the options for the underlying SVS instance.
@@ -133,10 +136,11 @@ func NewSvsALO(opts SvsAloOpts) (*SvsALO, error) {
 		s.opts.Snapshot = &SnapshotNull{}
 	} else {
 		s.opts.Snapshot.initialize(snapPsState{
-			nodePrefix:  s.opts.Name,
-			groupPrefix: s.GroupPrefix(),
-			bootTime:    s.BootTime(),
-			onSnap:      s.snapRecvCallback,
+			nodePrefix:    s.opts.Name,
+			groupPrefix:   s.GroupPrefix(),
+			bootTime:      s.BootTime(),
+			onSnap:        s.snapRecvCallback,
+			resyncOnError: s.opts.ResyncOnError,
 		}, s.state)
 	}
 

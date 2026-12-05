@@ -6,6 +6,8 @@ import (
 
 // SvsPub is the generic received data publication from SVS.
 type SvsPub struct {
+	// IsUnavailable indicates that the announced backlog was abandoned.
+	IsUnavailable bool
 	// Publisher that produced the data.
 	Publisher enc.Name
 	// DataName is the name of the data.

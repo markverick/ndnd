@@ -24,6 +24,7 @@ type Snapshot interface {
 // snapPsState is the shared data struct between snapshot strategy
 // and the SVS data fetching layer.
 type snapPsState struct {
+	resyncOnError bool
 	// nodePrefix is the name of the current nodePrefix.
 	nodePrefix enc.Name
 	// groupPrefix is the name of the sync groupPrefix.

@@ -81,10 +81,19 @@ func (s *SvsALO) consumeCheck(node enc.Name) {
 
 	hash := node.TlvStr()
 	totalPending := uint64(0)
+	entries := slices.All(s.state[hash])
+	if s.opts.ResyncOnError {
+		entries = slices.Backward(s.state[hash])
+		for _, entry := range s.state[hash] {
+			totalPending += entry.Value.Pending - entry.Value.Known
+		}
+	}
 
-	for _, entry := range s.state[hash] {
+	for _, entry := range entries {
 		fstate := entry.Value
-		totalPending += fstate.Pending - fstate.Known
+		if !s.opts.ResyncOnError {
+			totalPending += fstate.Pending - fstate.Known
+		}
 		if fstate.SnapBlock != 0 {
 			continue
 		}
@@ -146,18 +155,23 @@ func (s *SvsALO) consumeObject(node enc.Name, boot uint64, seq uint64) {
 			}
 
 			// Check for errors
-			if err := status.Error(); err != nil {
+			fetchErr := status.Error()
+			if fetchErr != nil {
 				// Propagate the error to application
 				s.queueError(&ErrSync{
 					Publisher: node,
 					BootTime:  boot,
-					Err:       err,
+					Err:       fetchErr,
 				})
 
-				// TODO: exponential backoff
-				time.AfterFunc(2*time.Second, func() {
-					s.consumeObject(node, boot, seq)
-				})
+				if !s.opts.ResyncOnError {
+					// TODO: exponential backoff
+					time.AfterFunc(2*time.Second, func() {
+						s.consumeObject(node, boot, seq)
+					})
+					return
+				}
+				s.queuePub(s.abandonBacklog(node, boot))
 				return
 			}
 
@@ -198,6 +212,17 @@ func (s *SvsALO) consumeObject(node enc.Name, boot uint64, seq uint64) {
 	})
 }
 
+// abandonBacklog advances to the latest announcement. The caller holds mutex.
+func (s *SvsALO) abandonBacklog(node enc.Name, boot uint64) SvsPub {
+	hash := node.TlvStr()
+	entry := s.state.Get(hash, boot)
+	entry.Known = max(entry.Known, entry.Latest)
+	entry.Pending = max(entry.Pending, entry.Known)
+	entry.PendingPubs = nil
+	s.state.Set(hash, boot, entry)
+	return SvsPub{Publisher: node, BootTime: boot, SeqNum: entry.Known, IsUnavailable: true}
+}
+
 // snapRecvCallback is called by the snapshot strategy to indicate
 // that a snapshot has been fetched.
 func (s *SvsALO) snapRecvCallback(callback snapRecvCallback) {
@@ -216,9 +241,13 @@ func (s *SvsALO) snapRecvCallback(callback snapRecvCallback) {
 	pub, err := callback(s.state)
 	if err != nil {
 		s.queueError(err)
-		return
+		syncErr, ok := err.(*ErrSync)
+		if !s.opts.ResyncOnError || !ok {
+			return
+		}
+		pub = s.abandonBacklog(syncErr.Publisher, syncErr.BootTime)
 	}
-	if pub.Content == nil {
+	if pub.Content == nil && !pub.IsUnavailable {
 		// no error but ignore the snapshot
 		return
 	}
